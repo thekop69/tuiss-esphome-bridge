@@ -58,7 +58,7 @@ Home Assistant usually finds the bridge by itself: **Settings → Devices & serv
 2. Check that **Model** and **Signal Strength** have values, and that **Position** matches the blind.
 3. Open, close and stop the blind from Home Assistant. **Status** should go Sending, Moving, then Idle.
 
-If something's wrong, see the table in the [README](../README.md#good-to-know), and look at the bridge's logs in ESPHome.
+If something's wrong, check what the [sensors](sensors.md) say, see the table in the [README](../README.md#good-to-know), and look at the bridge's logs in ESPHome.
 
 ## Rather have Claude do it?
 

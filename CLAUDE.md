@@ -8,6 +8,7 @@ This repo is an ESPHome template that turns an ESP32 into a Bluetooth bridge for
 - `blind.yaml`: one blind. Included once per blind, with its own `blind` id and `mac`.
 - `examples/`: complete device files that import the two above from GitHub, `find-blinds.yaml` to discover addresses, and `secrets.example.yaml`.
 - `docs/setup.md`: the setup steps for people. Follow the same order.
+- `docs/sensors.md`: what every sensor, status and button means. Update it when you add or change an entity.
 
 ## Setting up a bridge for someone
 

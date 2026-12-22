@@ -70,13 +70,10 @@ ESPHome fetches the template from GitHub when it builds. To choose when you get 
 
 ## What you get
 
-For each blind:
-- a **cover** with open, close, stop and position
-- **Status**: Idle, Sending, Retrying, Moving, Stopped, Failed or No response
-- **Position**, **Battery Status** (Normal or Low; the blinds don't give a percentage), **Battery Last Updated**, **Signal Strength**, **Last Heard** and **Model**
-- a **Refresh Position** button, for when the blind was moved by the Tuiss app or its remote. The bridge can't see those moves
+- For each blind: a **cover** with open, close, stop and position, plus its **Status**, **Position**, **Battery Status**, **Signal Strength** and a **Refresh Position** button.
+- Diagnostic sensors: each blind's **Model** and **Last Heard**, and the bridge's Wi-Fi and last restart.
 
-For the bridge: **Check Battery**, **Restart**, **Wi-Fi Network**, **Wi-Fi Access Point**, **Wi-Fi Signal** and **Last Restart**.
+**[What every sensor means](docs/sensors.md)**, where to find it, and how to get an alert from it.
 
 ## Good to know
 

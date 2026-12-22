@@ -1,5 +1,6 @@
 # Two Tuiss blinds on one ESP32. Copy this into a new device in ESPHome, and change
 # the names and the blinds' MAC addresses. The secrets go in ESPHome's own secrets.yaml.
+# Step by step: docs/setup.md. To find the MAC address: find-blinds.yaml.
 esphome:
   name: tuiss-bridge
   friendly_name: Tuiss Bridge

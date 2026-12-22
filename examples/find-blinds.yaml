@@ -1,0 +1,53 @@
+# Finds the Bluetooth (MAC) address and model of the Tuiss blinds near this ESP32.
+# Install this first, open the logs, and note what it finds. Then replace it with
+# one-blind.yaml or two-blinds.yaml in the same device. It doesn't connect to or move a blind.
+esphome:
+  name: tuiss-bridge
+  friendly_name: Tuiss Bridge
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+logger:
+  logs:
+    esp32_ble_tracker: WARN
+
+# Tuiss blinds advertise their model as their name, e.g. TS5200.
+esp32_ble_tracker:
+  scan_parameters:
+    active: true
+  on_ble_advertise:
+    - then:
+        - lambda: |-
+            if (x.get_name().rfind("TS", 0) != 0) return;
+            static std::vector<std::pair<std::string, uint32_t>> seen;
+            const std::string mac = x.address_str();
+            const uint32_t now = millis();
+            for (auto &s : seen) {
+              if (s.first != mac) continue;
+              if (now - s.second < 10000) return;   // each blind at most every 10 s
+              s.second = now;
+              ESP_LOGI("find", "%s  mac: \"%s\"  signal: %d dBm", x.get_name().c_str(), mac.c_str(), x.get_rssi());
+              return;
+            }
+            seen.emplace_back(mac, now);
+            ESP_LOGI("find", "%s  mac: \"%s\"  signal: %d dBm", x.get_name().c_str(), mac.c_str(), x.get_rssi());
+
+api:
+  encryption:
+    key: !secret tuiss_bridge_api_key
+
+ota:
+  - platform: esphome
+    password: !secret tuiss_bridge_ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: Tuiss Bridge Fallback
+    password: !secret tuiss_bridge_ap_password
+
+captive_portal:

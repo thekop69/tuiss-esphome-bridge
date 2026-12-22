@@ -44,13 +44,15 @@ Put it in the same room as the blinds. A blind's **Signal Strength** above about
 
 You need ESPHome 2026.7.4 or newer.
 
-1. Set the blind up in the Tuiss app first, including its top and bottom limits.
-2. Find the blind's Bluetooth (MAC) address. It's on the tag that came with the blind, or inside the top bracket near the battery.
-3. In ESPHome, make a new device and replace its contents with [one-blind.yaml](examples/one-blind.yaml) or [two-blinds.yaml](examples/two-blinds.yaml).
-4. Change the names and MAC addresses.
-5. Add the secrets it mentions to ESPHome's `secrets.yaml`. ESPHome's site has a [key generator](https://esphome.io/components/api/) for the API key.
-6. Install over USB the first time. After that it updates over Wi-Fi.
-7. Close the Tuiss app. While it's connected to a blind, the bridge can't be.
+**[Step-by-step guide](docs/setup.md)**, from an empty ESP32 to a working blind. In short:
+
+1. Set the blind up in the Tuiss app, including its top and bottom limits.
+2. Add your [secrets](examples/secrets.example.yaml) to ESPHome.
+3. Install [find-blinds.yaml](examples/find-blinds.yaml) over USB. Its log shows each blind's address and model.
+4. Replace it with [one-blind.yaml](examples/one-blind.yaml) or [two-blinds.yaml](examples/two-blinds.yaml), with your addresses in it.
+5. Add the bridge to Home Assistant, and close the Tuiss app. While the app is connected to a blind, the bridge can't be.
+
+Or let Claude help: give it this repo and ask it to set up your blinds. It follows [CLAUDE.md](CLAUDE.md).
 
 ESPHome fetches the template from GitHub when it builds. To choose when you get changes, set `ref:` to a release instead of `main`.
 

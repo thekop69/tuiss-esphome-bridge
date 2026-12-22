@@ -2,7 +2,7 @@
 
 An ESPHome template that turns an ESP32 into a bridge for **Tuiss SmartView** Bluetooth blinds. The ESP32 talks to the blinds itself, and Home Assistant sees ordinary covers. Everything stays on your own network.
 
-> **Status: early test version.** The settings pass ESPHome's checks, but this version hasn't been run on a real blind yet. Tests on the author's own blinds come next.
+> **Status: early version.** Tested on one TS5200 so far (22 Dec 2026): open, close, position, stop and battery check all worked. Two blinds on one bridge haven't been tested with this version yet.
 
 ## Is this the right one for you?
 
@@ -19,7 +19,7 @@ Don't use both on the same blind: a blind takes one Bluetooth connection at a ti
 
 | Model | Status |
 |---|---|
-| TS5200 | Test planned |
+| TS5200 | Tested |
 | TS5100 | Test planned |
 | TS5300 | Not tested yet. Tuiss2HA lists it next to the TS5200 as working with the same commands |
 | Others | Not tested. Tuiss2HA lists TS3000, TS2600, TS2900, TS5001 and TS5101 as working |
@@ -82,6 +82,7 @@ For the bridge: **Check Battery**, **Restart**, **Wi-Fi Network**, **Wi-Fi Acces
 
 - **The cover jumps to its new position at the end.** The blind only reports when it arrives, so until then you see opening or closing.
 - **A move can take up to a minute or so**, because the bridge connects first. It stays disconnected in between to save the blind's battery.
+- **On its very first start the cover shows open**, whatever the blind is doing. The bridge asks the blind from 3 minutes after that start, and corrects it.
 - **Just after a restart, moves can fail** for two or three minutes while the ESP32's Bluetooth settles.
 - **Blinds on one bridge connect one at a time.** Two connects at once tended to both fail. More than two blinds isn't tested.
 

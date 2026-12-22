@@ -54,7 +54,7 @@ Home Assistant usually finds the bridge by itself: **Settings → Devices & serv
 
 ## 5. Try it
 
-1. Wait about 5 minutes after the first start. The bridge asks each blind where it is, and Bluetooth needs a moment to settle.
+1. Wait about 5 minutes after the first start. The cover shows open until the bridge has asked the blind where it is, and Bluetooth needs a moment to settle.
 2. Check that **Model** and **Signal Strength** have values, and that **Position** matches the blind.
 3. Open, close and stop the blind from Home Assistant. **Status** should go Sending, Moving, then Idle.
 

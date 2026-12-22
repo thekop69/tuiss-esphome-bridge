@@ -1,0 +1,486 @@
+# Tuiss BLE bridge for ESPHome: one blind. Include it once per blind, next to bridge.yaml.
+#
+#   blind             short id, lower case, different for each blind on the bridge (e.g. left)
+#   mac               the blind's Bluetooth address
+#   cover_name        name of the cover in Home Assistant
+#   prefix            put in front of the other entity names, with a trailing space (e.g. "Left ")
+#   battery_interval  how often to ask for the battery status when the blind isn't being used
+#
+# The Bluetooth protocol matches https://github.com/pink88/Tuiss2HA (GPL-3.0).
+defaults:
+  blind: blind
+  cover_name: "Blind"
+  prefix: ""
+  battery_interval: 168h
+
+esphome:
+  on_boot:
+    - priority: -100
+      then:
+        - lambda: |-
+            id(${blind}_status).publish_state("Idle");
+            // Put the cover back where the blind last was.
+            float p = id(${blind}_last_known_position);
+            if (p >= 0.0f && p <= 100.0f) {
+              id(${blind}_cover).position = p / 100.0f;
+              id(${blind}_cover).current_operation = COVER_OPERATION_IDLE;
+              id(${blind}_cover).publish_state();
+              id(${blind}_position).publish_state(p);
+            }
+        # First start: nothing saved yet, so ask the blind. Connects often fail just after boot.
+        - if:
+            condition:
+              lambda: 'return id(${blind}_last_known_position) < 0.0f;'
+            then:
+              - delay: 180s
+              - script.execute: ${blind}_refresh_position
+
+globals:
+  - id: ${blind}_last_advert_ms   # millis() of the last Bluetooth advert
+    type: uint32_t
+    restore_value: false
+    initial_value: "0"
+  - id: ${blind}_connected_ready
+    type: bool
+    restore_value: false
+    initial_value: "false"
+  - id: ${blind}_pending_position   # a move was sent and the blind hasn't reported arriving
+    type: bool
+    restore_value: false
+    initial_value: "false"
+  - id: ${blind}_expected_position
+    type: float
+    restore_value: false
+    initial_value: "0.0"
+  - id: ${blind}_battery_ok   # battery request sent in this check
+    type: bool
+    restore_value: false
+    initial_value: "false"
+  - id: ${blind}_last_known_position   # 100 = open, -1 = not known yet
+    type: float
+    restore_value: true
+    initial_value: "-1.0"
+  - id: ${blind}_last_known_battery
+    type: std::string
+    restore_value: true
+    initial_value: '""'
+  - id: ${blind}_last_known_battery_updated
+    type: std::string
+    restore_value: true
+    initial_value: '""'
+
+esp32_ble_tracker:
+  on_ble_advertise:
+    - mac_address: ${mac}
+      then:
+        - lambda: |-
+            id(${blind}_signal_strength).publish_state(x.get_rssi());
+            // Tuiss blinds advertise their model as their name, e.g. TS5200.
+            if (!x.get_name().empty() && id(${blind}_model).state != x.get_name())
+              id(${blind}_model).publish_state(x.get_name());
+            bool was_quiet = millis() - id(${blind}_last_advert_ms) > 900000;
+            id(${blind}_last_advert_ms) = millis();
+            if (was_quiet) id(${blind}_last_heard).update();
+
+ble_client:
+  - mac_address: ${mac}
+    id: ${blind}_client
+    auto_connect: false   # connect only when needed: saves the blind's battery
+    on_connect:
+      then:
+        - lambda: |-
+            id(${blind}_connected_ready) = true;
+            ESP_LOGI("tuiss", "${blind}: connected");
+            if (id(${blind}_battery_status).state.empty() && !id(${blind}_last_known_battery).empty()) {
+              id(${blind}_battery_status).publish_state(id(${blind}_last_known_battery));
+              id(${blind}_battery_last_updated).publish_state(id(${blind}_last_known_battery_updated));
+            }
+    on_disconnect:
+      then:
+        - lambda: |-
+            id(${blind}_connected_ready) = false;
+            if (id(ble_connect_owner) == "${blind}") id(ble_connect_owner) = "";
+            ESP_LOGI("tuiss", "${blind}: disconnected");
+        # ESPHome never finishes a script whose Bluetooth write was cut off by a dropped link, and a
+        # script stuck like that refuses every later command. So end them here; a move then retries.
+        - script.stop: ${blind}_connect_raw
+        - script.stop: ${blind}_connect
+        - if:
+            condition:
+              lambda: 'return id(${blind}_battery_ok);'
+            then:
+              - script.stop: ${blind}_battery_check
+
+cover:
+  - platform: template
+    name: ${cover_name}
+    id: ${blind}_cover
+    device_class: blind
+    has_position: true
+    optimistic: false
+    open_action:
+      - script.execute:
+          id: ${blind}_move
+          target: 100
+    close_action:
+      - script.execute:
+          id: ${blind}_move
+          target: 0
+    position_action:
+      - script.execute:
+          id: ${blind}_move
+          target: !lambda 'return (int) lroundf(pos * 100.0f);'
+    stop_action:
+      - script.stop: ${blind}_move
+      - lambda: |-
+          id(${blind}_cover).current_operation = COVER_OPERATION_IDLE;
+          id(${blind}_cover).publish_state();
+          id(${blind}_status).publish_state("Stopped");
+      # ${blind}_motion_timeout keeps running: it tidies up if the blind never reports where it stopped.
+      - if:
+          condition:
+            lambda: 'return id(${blind}_connected_ready);'
+          then:
+            - ble_client.ble_write:
+                id: ${blind}_client
+                service_uuid: 00010203-0405-0607-0809-0A0B0C0D1910
+                characteristic_uuid: 00010405-0405-0607-0809-0A0B0C0D1910
+                value: [0xFF, 0x78, 0xEA, 0x41, 0x5F, 0x03, 0x01]
+          else:
+            - logger.log:
+                level: WARN
+                tag: tuiss
+                format: "${blind}: stop pressed while not connected"
+
+text_sensor:
+  # Idle / Sending / Retrying / Moving / Stopped / Failed / No response
+  - platform: template
+    name: "${prefix}Status"
+    id: ${blind}_status
+    icon: "mdi:blinds-horizontal"
+  - platform: template
+    name: "${prefix}Battery Status"   # Normal or Low: the blinds don't give a percentage
+    id: ${blind}_battery_status
+  - platform: template
+    name: "${prefix}Battery Last Updated"
+    id: ${blind}_battery_last_updated
+    icon: "mdi:update"
+  - platform: template
+    name: "${prefix}Model"
+    id: ${blind}_model
+    icon: "mdi:information-outline"
+    entity_category: diagnostic
+
+sensor:
+  - platform: ble_client
+    ble_client_id: ${blind}_client
+    type: characteristic
+    id: ${blind}_notify
+    internal: true
+    service_uuid: 00010203-0405-0607-0809-0A0B0C0D1910
+    characteristic_uuid: 00010304-0405-0607-0809-0A0B0C0D1910
+    notify: true
+    update_interval: never
+    lambda: |-
+      if (x.size() < 5) return NAN;
+      const uint8_t code = x[4];
+      if (code == 0xD4) {   // command accepted
+        if (id(${blind}_pending_position)) id(${blind}_status).publish_state("Moving");
+        return NAN;
+      }
+      const bool arrived = code == 0xD2 && id(${blind}_pending_position);
+      if (arrived || code == 0xD1) {   // position: the end of a move, or the answer to a question
+        if (x.size() < 9) return NAN;
+        const float p = (x[7] + 256 * x[8]) / 10.0f;   // 100 = open
+        ESP_LOGD("tuiss", "${blind}: position %.1f%%", p);
+        id(${blind}_position).publish_state(p);
+        id(${blind}_last_known_position) = p;
+        if (arrived || !id(${blind}_pending_position)) {
+          id(${blind}_cover).position = p / 100.0f;
+          id(${blind}_cover).current_operation = COVER_OPERATION_IDLE;
+          id(${blind}_cover).publish_state();
+          id(${blind}_status).publish_state("Idle");
+        }
+        if (arrived) {
+          id(${blind}_motion_timeout).stop();
+          id(${blind}_pending_position) = false;
+          id(${blind}_battery_after_move).execute();   // the blind is awake, so ask now
+        } else if (!id(${blind}_pending_position)) {
+          id(${blind}_delayed_disconnect).execute();
+        }
+        return NAN;
+      }
+      if (code == 0xD2) {   // battery
+        if (x.size() < 6) return NAN;
+        const bool low = x.size() == 7 || x[5] >= 10;
+        ESP_LOGI("tuiss", "${blind}: battery %s", low ? "low" : "normal");
+        id(${blind}_battery_ok) = true;
+        id(${blind}_battery_status).publish_state(low ? "Low" : "Normal");
+        auto now = id(homeassistant_time).now();
+        if (now.is_valid())
+          id(${blind}_battery_last_updated).publish_state(now.strftime("%Y-%m-%d %H:%M:%S"));
+        id(${blind}_last_known_battery) = id(${blind}_battery_status).state;
+        id(${blind}_last_known_battery_updated) = id(${blind}_battery_last_updated).state;
+      }
+      if (!id(${blind}_pending_position)) id(${blind}_delayed_disconnect).execute();
+      return NAN;
+
+  - platform: template
+    name: "${prefix}Position"
+    id: ${blind}_position
+    unit_of_measurement: "%"
+    accuracy_decimals: 1
+
+  - platform: template
+    name: "${prefix}Signal Strength"
+    id: ${blind}_signal_strength
+    unit_of_measurement: "dBm"
+    accuracy_decimals: 0
+    device_class: signal_strength
+    state_class: measurement
+    filters:   # adverts arrive about once a second
+      - throttle: 60s
+      - delta: 3.0
+
+  # Minutes since the blind was last heard. Handy for an "is it still there?" automation.
+  - platform: template
+    name: "${prefix}Last Heard"
+    id: ${blind}_last_heard
+    icon: "mdi:bluetooth-audio"
+    unit_of_measurement: "min"
+    device_class: duration
+    state_class: measurement
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    force_update: true
+    update_interval: 15min
+    lambda: 'return (millis() - id(${blind}_last_advert_ms)) / 60000.0f;'
+
+button:
+  # Ask the blind where it is, e.g. after moving it with the Tuiss app or its remote.
+  - platform: template
+    name: "${prefix}Refresh Position"
+    icon: "mdi:sync"
+    on_press:
+      - script.execute: ${blind}_refresh_position
+  # The bridge has one Check Battery button (bridge.yaml). Each blind adds its own check to it.
+  - id: !extend check_battery
+    on_press:
+      - then:
+          - script.execute: ${blind}_battery_check
+
+interval:
+  - interval: ${battery_interval}
+    startup_delay: 600s   # connects often fail for the first minutes after boot
+    then:
+      - script.execute: ${blind}_battery_check
+  # While the battery is low, look again every 6 hours, so a recharge shows up soon.
+  - interval: 6h
+    startup_delay: 2h
+    then:
+      - if:
+          condition:
+            lambda: 'return id(${blind}_battery_status).state == "Low";'
+          then:
+            - script.execute: ${blind}_battery_check
+
+script:
+  # Move to a position (0 = closed, 100 = open). A new move replaces one still being sent.
+  - id: ${blind}_move
+    mode: restart
+    parameters:
+      target: int
+    then:
+      - lambda: |-
+          auto *cover = id(${blind}_cover);
+          cover->current_operation = target >= 100 || (target > 0 && target > cover->position * 100.0f)
+                                         ? COVER_OPERATION_OPENING : COVER_OPERATION_CLOSING;
+          cover->publish_state();
+          id(${blind}_status).publish_state("Sending");
+      - script.execute: ${blind}_motion_timeout
+      - script.stop: ${blind}_battery_after_move   # don't disconnect under the new move
+      - script.stop: ${blind}_delayed_disconnect
+      - script.execute: ${blind}_connect
+      - script.wait: ${blind}_connect
+      - if:
+          condition:
+            lambda: 'return !id(${blind}_connected_ready);'
+          then:
+            - lambda: |-
+                ESP_LOGW("tuiss", "${blind}: connect failed, trying once more");
+                id(${blind}_status).publish_state("Retrying");
+            # The ESP32 often refuses connects for a minute or two after boot, so wait longer then.
+            - delay: !lambda 'return millis() < 180000 ? 20000 : 5000;'
+            - script.execute: ${blind}_connect
+            - script.wait: ${blind}_connect
+      - if:
+          condition:
+            lambda: 'return id(${blind}_connected_ready);'
+          then:
+            - ble_client.ble_write:
+                id: ${blind}_client
+                service_uuid: 00010203-0405-0607-0809-0A0B0C0D1910
+                characteristic_uuid: 00010405-0405-0607-0809-0A0B0C0D1910
+                value: !lambda |-
+                  ESP_LOGD("tuiss", "${blind}: moving to %d%%", (int) target);
+                  id(${blind}_expected_position) = target;
+                  id(${blind}_pending_position) = true;
+                  const uint16_t raw = target * 10;   // tenths of a percent, low byte first
+                  return std::vector<uint8_t>{0xFF, 0x78, 0xEA, 0x41, 0xBF, 0x03,
+                                              (uint8_t) (raw & 0xFF), (uint8_t) (raw >> 8)};
+            - lambda: |-
+                // The arrival report can beat this line if the blind is already there.
+                if (id(${blind}_pending_position)) id(${blind}_status).publish_state("Moving");
+          else:
+            - lambda: |-
+                ESP_LOGW("tuiss", "${blind}: not connected, command not sent");
+                id(${blind}_cover).current_operation = COVER_OPERATION_IDLE;
+                id(${blind}_cover).publish_state();
+                id(${blind}_status).publish_state("Failed");
+                id(${blind}_motion_timeout).stop();
+
+  # If the blind never reports arriving, stop showing it as moving and drop the link, so the
+  # next command starts from a clean connect.
+  - id: ${blind}_motion_timeout
+    mode: restart
+    then:
+      - delay: 120s
+      - lambda: |-
+          auto *cover = id(${blind}_cover);
+          if (cover->current_operation != COVER_OPERATION_IDLE) {
+            cover->current_operation = COVER_OPERATION_IDLE;
+            cover->publish_state();
+            // A blind that is already where it was sent doesn't move or report. That's not a fault.
+            const bool there = fabsf(id(${blind}_expected_position) - cover->position * 100.0f) < 1.0f;
+            ESP_LOGW("tuiss", "${blind}: no arrival report after 120 s%s", there ? " (already there)" : "");
+            id(${blind}_status).publish_state(there ? "Idle" : "No response");
+          }
+          id(${blind}_pending_position) = false;
+          if (id(${blind}_client)->connected()) id(${blind}_client)->disconnect();
+
+  - id: ${blind}_connect_raw   # ble_client.connect only finishes once connected, so it runs on its own
+    mode: single
+    then:
+      - ble_client.connect: ${blind}_client
+
+  # Connect, giving up after 15 s. Check ${blind}_connected_ready afterwards.
+  - id: ${blind}_connect
+    mode: single
+    then:
+      - lambda: 'id(${blind}_connected_ready) = id(${blind}_client)->connected();'
+      - if:
+          condition:
+            lambda: 'return !id(${blind}_connected_ready);'
+          then:
+            - wait_until:
+                condition:
+                  lambda: 'return id(ble_connect_owner).empty();'
+                timeout: 35s
+            - lambda: 'id(ble_connect_owner) = "${blind}";'
+            - script.execute: ${blind}_connect_raw
+            - wait_until:
+                condition:
+                  lambda: 'return id(${blind}_connected_ready);'
+                timeout: 15s
+            - lambda: 'if (id(ble_connect_owner) == "${blind}") id(ble_connect_owner) = "";'
+            - if:
+                condition:
+                  lambda: 'return !id(${blind}_connected_ready);'
+                then:
+                  - script.stop: ${blind}_connect_raw
+                  - lambda: |-
+                      ESP_LOGW("tuiss", "${blind}: no connection after 15 s");
+                      id(${blind}_client)->disconnect();
+      - if:
+          condition:
+            lambda: 'return id(${blind}_connected_ready);'
+          then:
+            - ble_client.ble_write:   # keeps the blind from closing the connection
+                id: ${blind}_client
+                service_uuid: 00010203-0405-0607-0809-0A0B0C0D1910
+                characteristic_uuid: 00010405-0405-0607-0809-0A0B0C0D1910
+                value: [0xFF, 0x03, 0x03, 0x03, 0x03, 0x78, 0x78, 0x78, 0x78, 0x78, 0x78]
+            - delay: 1s
+
+  - id: ${blind}_delayed_disconnect
+    mode: restart
+    then:
+      - delay: 3s
+      - lambda: 'if (id(${blind}_client)->connected()) id(${blind}_client)->disconnect();'
+
+  - id: ${blind}_refresh_position
+    mode: restart
+    then:
+      - if:
+          condition:
+            lambda: 'return !id(${blind}_pending_position);'
+          then:
+            - script.execute: ${blind}_connect
+            - script.wait: ${blind}_connect
+            - if:
+                condition:
+                  lambda: 'return id(${blind}_connected_ready) && !id(${blind}_pending_position);'
+                then:
+                  - ble_client.ble_write:
+                      id: ${blind}_client
+                      service_uuid: 00010203-0405-0607-0809-0A0B0C0D1910
+                      characteristic_uuid: 00010405-0405-0607-0809-0A0B0C0D1910
+                      value: [0xFF, 0x78, 0xEA, 0x41, 0xD1, 0x03, 0x01]
+                  - script.execute: ${blind}_delayed_disconnect   # in case no answer comes
+
+  # Right after a move the blind is awake and connected. The answer restarts the 3 s disconnect
+  # timer; without an answer the link is closed anyway.
+  - id: ${blind}_battery_after_move
+    mode: restart
+    then:
+      - delay: 500ms
+      - if:
+          condition:
+            lambda: 'return id(${blind}_connected_ready) && !id(${blind}_pending_position);'
+          then:
+            - ble_client.ble_write:
+                id: ${blind}_client
+                service_uuid: 00010203-0405-0607-0809-0A0B0C0D1910
+                characteristic_uuid: 00010405-0405-0607-0809-0A0B0C0D1910
+                value: [0xFF, 0x78, 0xEA, 0x41, 0xF0, 0x03, 0x01]
+            - script.execute: ${blind}_delayed_disconnect
+
+  # Up to 5 tries, a minute apart. Never gets in the way of a move.
+  - id: ${blind}_battery_check
+    mode: single
+    then:
+      - lambda: 'id(${blind}_battery_ok) = false;'
+      - repeat:
+          count: 5
+          then:
+            - if:
+                condition:
+                  lambda: 'return !id(${blind}_battery_ok) && !id(${blind}_pending_position);'
+                then:
+                  - script.execute: ${blind}_connect
+                  - script.wait: ${blind}_connect
+                  - if:
+                      condition:
+                        lambda: 'return id(${blind}_connected_ready) && !id(${blind}_pending_position);'
+                      then:
+                        - ble_client.ble_write:
+                            id: ${blind}_client
+                            service_uuid: 00010203-0405-0607-0809-0A0B0C0D1910
+                            characteristic_uuid: 00010405-0405-0607-0809-0A0B0C0D1910
+                            value: !lambda |-
+                              id(${blind}_battery_ok) = true;
+                              return std::vector<uint8_t>{0xFF, 0x78, 0xEA, 0x41, 0xF0, 0x03, 0x01};
+                        - script.execute: ${blind}_delayed_disconnect   # in case no answer comes
+            - if:
+                condition:
+                  lambda: 'return !id(${blind}_battery_ok) && iteration < 4;'
+                then:
+                  - delay: 60s
+      - if:
+          condition:
+            lambda: 'return !id(${blind}_battery_ok);'
+          then:
+            - logger.log:
+                level: WARN
+                tag: tuiss
+                format: "${blind}: battery check gave up after 5 tries"

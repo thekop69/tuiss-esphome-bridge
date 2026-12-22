@@ -1,0 +1,64 @@
+# Tuiss BLE bridge for ESPHome: the part shared by the whole bridge.
+# Use it once per ESP32, together with blind.yaml once per blind. See README.md.
+# Wi-Fi, the API key and the OTA password belong in your own file, not here.
+#
+#   board         your ESP32 board (https://esphome.io/components/esp32/)
+#   scan_active   true also asks blinds for their name, for when the Model sensor stays empty.
+#                 It uses a little more of the blinds' batteries.
+defaults:
+  board: esp32dev
+  scan_active: false
+
+esphome:
+  min_version: 2026.7.4
+
+esp32:
+  board: ${board}
+  framework:
+    type: esp-idf
+
+logger:
+  level: DEBUG
+  logs:
+    sensor: INFO   # don't log every sensor update
+
+time:
+  - platform: homeassistant
+    id: homeassistant_time
+
+globals:
+  # Which blind is connecting right now ("" = none). Two connects at once tend to both fail,
+  # so the blinds on a bridge take turns.
+  - id: ble_connect_owner
+    type: std::string
+    restore_value: false
+
+esp32_ble_tracker:
+  scan_parameters:
+    # Listen a tenth of the time, so Wi-Fi gets its share of the radio.
+    interval: 1000ms
+    window: 100ms
+    active: ${scan_active}
+
+text_sensor:
+  - platform: wifi_info
+    ssid:
+      name: "Wi-Fi Network"
+    bssid:
+      name: "Wi-Fi Access Point"
+
+sensor:
+  - platform: wifi_signal
+    name: "Wi-Fi Signal"
+    update_interval: 60s
+  - platform: uptime
+    type: timestamp   # only changes when the bridge reboots
+    name: "Last Restart"
+
+button:
+  - platform: restart
+    name: "Restart"
+  - platform: template
+    id: check_battery   # what it does is in blind.yaml
+    name: "Check Battery"
+    icon: "mdi:battery-sync"

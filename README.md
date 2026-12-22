@@ -19,7 +19,7 @@ Don't use both on the same blind: a blind takes one Bluetooth connection at a ti
 
 | Model | Status |
 |---|---|
-| TS5200 | Tested |
+| TS5200 | Tested on this template's first version, not yet since the Bluetooth connect changes of 22 Dec |
 | TS5100 | Tested. It doesn't always report where it stopped, so the bridge asks it |
 | TS5300 | Not tested yet. Tuiss2HA lists it next to the TS5200 as working with the same commands |
 | Others | Not tested. Tuiss2HA lists TS3000, TS2600, TS2900, TS5001 and TS5101 as working |

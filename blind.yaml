@@ -27,13 +27,23 @@ esphome:
               id(${blind}_cover).publish_state();
               id(${blind}_position).publish_state(p);
             }
-        # First start: nothing saved yet, so ask the blind. Connects often fail just after boot.
+        # First start: nothing saved yet, so ask the blind until it answers. Until then the cover
+        # shows open, ESPHome's default. Connects often fail in the first minutes after boot.
         - if:
             condition:
               lambda: 'return id(${blind}_last_known_position) < 0.0f;'
             then:
               - delay: 180s
-              - script.execute: ${blind}_refresh_position
+              - repeat:
+                  count: 10
+                  then:
+                    - if:
+                        condition:
+                          lambda: 'return id(${blind}_last_known_position) < 0.0f;'
+                        then:
+                          - lambda: 'ESP_LOGI("tuiss", "${blind}: position not known yet, asking the blind");'
+                          - script.execute: ${blind}_refresh_position
+                          - delay: 60s
 
 globals:
   - id: ${blind}_last_advert_ms   # millis() of the last Bluetooth advert

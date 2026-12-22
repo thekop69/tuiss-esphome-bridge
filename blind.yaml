@@ -85,6 +85,7 @@ esp32_ble_tracker:
       then:
         - lambda: |-
             id(${blind}_signal_strength).publish_state(x.get_rssi());
+            id(${blind}_client)->set_remote_addr_type(x.get_address_type());   // for ${blind}_connect
             // Tuiss blinds advertise their model as their name, e.g. TS5200.
             if (!x.get_name().empty() && id(${blind}_model).state != x.get_name())
               id(${blind}_model).publish_state(x.get_name());
@@ -100,26 +101,32 @@ ble_client:
       then:
         - lambda: |-
             id(${blind}_connected_ready) = true;
-            ESP_LOGI("tuiss", "${blind}: connected");
+            ESP_LOGI("tuiss", "${blind}: connected (model %s)",
+                     id(${blind}_model).state.empty() ? "not known yet" : id(${blind}_model).state.c_str());
             if (id(${blind}_battery_status).state.empty() && !id(${blind}_last_known_battery).empty()) {
               id(${blind}_battery_status).publish_state(id(${blind}_last_known_battery));
               id(${blind}_battery_last_updated).publish_state(id(${blind}_last_known_battery_updated));
             }
     on_disconnect:
       then:
-        - lambda: |-
-            id(${blind}_connected_ready) = false;
-            if (id(ble_connect_owner) == "${blind}") id(ble_connect_owner) = "";
-            ESP_LOGI("tuiss", "${blind}: disconnected");
         # ESPHome never finishes a script whose Bluetooth write was cut off by a dropped link, and a
         # script stuck like that refuses every later command. So end them here; a move then retries.
-        - script.stop: ${blind}_connect_raw
-        - script.stop: ${blind}_connect
+        # If the link never got as far as ready, ${blind}_connect sees that for itself.
         - if:
             condition:
-              lambda: 'return id(${blind}_battery_ok);'
+              lambda: 'return id(${blind}_connected_ready);'
             then:
-              - script.stop: ${blind}_battery_check
+              - lambda: |-
+                  id(${blind}_connected_ready) = false;
+                  if (id(ble_connect_owner) == "${blind}") id(ble_connect_owner) = "";
+                  ESP_LOGI("tuiss", "${blind}: disconnected");
+              - script.stop: ${blind}_connect
+              - script.stop: ${blind}_refresh_position
+              - if:
+                  condition:
+                    lambda: 'return id(${blind}_battery_ok);'
+                  then:
+                    - script.stop: ${blind}_battery_check
 
 cover:
   - platform: template
@@ -146,7 +153,7 @@ cover:
           id(${blind}_cover).current_operation = COVER_OPERATION_IDLE;
           id(${blind}_cover).publish_state();
           id(${blind}_status).publish_state("Stopped");
-      # ${blind}_motion_timeout keeps running: it tidies up if the blind never reports where it stopped.
+      - script.execute: ${blind}_after_stop
       - if:
           condition:
             lambda: 'return id(${blind}_connected_ready);'
@@ -195,7 +202,7 @@ sensor:
       if (x.size() < 5) return NAN;
       const uint8_t code = x[4];
       if (code == 0xD4) {   // command accepted
-        if (id(${blind}_pending_position)) id(${blind}_status).publish_state("Moving");
+        if (id(${blind}_status).state == "Sending") id(${blind}_status).publish_state("Moving");
         return NAN;
       }
       const bool arrived = code == 0xD2 && id(${blind}_pending_position);
@@ -307,26 +314,32 @@ script:
                                          ? COVER_OPERATION_OPENING : COVER_OPERATION_CLOSING;
           cover->publish_state();
           id(${blind}_status).publish_state("Sending");
-      - script.execute: ${blind}_motion_timeout
+      - script.stop: ${blind}_motion_timeout
+      - script.stop: ${blind}_after_stop
+      - script.stop: ${blind}_refresh_position
       - script.stop: ${blind}_battery_after_move   # don't disconnect under the new move
       - script.stop: ${blind}_delayed_disconnect
       - script.execute: ${blind}_connect
       - script.wait: ${blind}_connect
-      - if:
-          condition:
-            lambda: 'return !id(${blind}_connected_ready);'
+      - repeat:   # up to 2 more tries
+          count: 2
           then:
-            - lambda: |-
-                ESP_LOGW("tuiss", "${blind}: connect failed, trying once more");
-                id(${blind}_status).publish_state("Retrying");
-            # The ESP32 often refuses connects for a minute or two after boot, so wait longer then.
-            - delay: !lambda 'return millis() < 180000 ? 20000 : 5000;'
-            - script.execute: ${blind}_connect
-            - script.wait: ${blind}_connect
+            - if:
+                condition:
+                  lambda: 'return !id(${blind}_connected_ready);'
+                then:
+                  - lambda: |-
+                      ESP_LOGW("tuiss", "${blind}: connect failed, trying again");
+                      id(${blind}_status).publish_state("Retrying");
+                  # The ESP32 often refuses connects for a minute or two after boot, so wait longer then.
+                  - delay: !lambda 'return millis() < 180000 ? 20000 : 5000;'
+                  - script.execute: ${blind}_connect
+                  - script.wait: ${blind}_connect
       - if:
           condition:
             lambda: 'return id(${blind}_connected_ready);'
           then:
+            - script.execute: ${blind}_motion_timeout
             - ble_client.ble_write:
                 id: ${blind}_client
                 service_uuid: 00010203-0405-0607-0809-0A0B0C0D1910
@@ -347,7 +360,7 @@ script:
                 id(${blind}_cover).current_operation = COVER_OPERATION_IDLE;
                 id(${blind}_cover).publish_state();
                 id(${blind}_status).publish_state("Failed");
-                id(${blind}_motion_timeout).stop();
+                id(${blind}_pending_position) = false;   // may be left over from an earlier move
 
   # If the blind never reports arriving, stop showing it as moving and drop the link, so the
   # next command starts from a clean connect.
@@ -368,12 +381,39 @@ script:
           id(${blind}_pending_position) = false;
           if (id(${blind}_client)->connected()) id(${blind}_client)->disconnect();
 
-  - id: ${blind}_connect_raw   # ble_client.connect only finishes once connected, so it runs on its own
-    mode: single
+  # A TS5200 reports where it stopped, but a TS5100 doesn't. So if nothing has come, ask.
+  - id: ${blind}_after_stop
+    mode: restart
     then:
-      - ble_client.connect: ${blind}_client
+      - delay: 3s
+      - if:
+          condition:
+            lambda: 'return id(${blind}_status).state == "Stopped";'
+          then:
+            - script.stop: ${blind}_motion_timeout
+            - lambda: 'id(${blind}_pending_position) = false;'   # the move is over
+            - repeat:
+                count: 3
+                then:
+                  - if:
+                      condition:
+                        lambda: 'return id(${blind}_status).state == "Stopped";'
+                      then:
+                        - script.execute: ${blind}_refresh_position
+                        - script.wait: ${blind}_refresh_position
+                        - delay: 5s
+            - lambda: |-
+                if (id(${blind}_status).state == "Stopped") {
+                  ESP_LOGW("tuiss", "${blind}: couldn't find out where it stopped");
+                  id(${blind}_status).publish_state("No response");
+                }
 
-  # Connect, giving up after 15 s. Check ${blind}_connected_ready afterwards.
+  # Connect. Check ${blind}_connected_ready afterwards.
+  # The ESP32 can't cancel a connect it has started: it gives up by itself after about 30 s, and
+  # meanwhile other connects fail, this blind's or another's. So wait for it to end.
+  # Don't use the ble_client.connect action: it connects at once, while the ESP32 is still scanning
+  # and sharing the radio with Wi-Fi. Marking the blind as discovered makes ESPHome stop the scan and
+  # put Bluetooth first, as it does for its own auto_connect and Bluetooth proxy.
   - id: ${blind}_connect
     mode: single
     then:
@@ -385,22 +425,30 @@ script:
             - wait_until:
                 condition:
                   lambda: 'return id(ble_connect_owner).empty();'
-                timeout: 35s
+                timeout: 60s
             - lambda: 'id(ble_connect_owner) = "${blind}";'
-            - script.execute: ${blind}_connect_raw
+            - wait_until:   # an earlier link may still be closing
+                condition:
+                  lambda: 'return id(${blind}_client)->state() == esp32_ble_tracker::ClientState::IDLE;'
+                timeout: 12s
+            - lambda: |-
+                if (id(${blind}_client)->state() == esp32_ble_tracker::ClientState::IDLE)
+                  id(${blind}_client)->set_state(esp32_ble_tracker::ClientState::DISCOVERED);
             - wait_until:
                 condition:
-                  lambda: 'return id(${blind}_connected_ready);'
-                timeout: 15s
+                  lambda: |-
+                    return id(${blind}_connected_ready) ||
+                           id(${blind}_client)->state() == esp32_ble_tracker::ClientState::IDLE;
+                timeout: 45s
             - lambda: 'if (id(ble_connect_owner) == "${blind}") id(ble_connect_owner) = "";'
             - if:
                 condition:
                   lambda: 'return !id(${blind}_connected_ready);'
                 then:
-                  - script.stop: ${blind}_connect_raw
                   - lambda: |-
-                      ESP_LOGW("tuiss", "${blind}: no connection after 15 s");
-                      id(${blind}_client)->disconnect();
+                      ESP_LOGW("tuiss", "${blind}: couldn't connect");
+                      if (id(${blind}_client)->state() != esp32_ble_tracker::ClientState::IDLE)
+                        id(${blind}_client)->disconnect();
       - if:
           condition:
             lambda: 'return id(${blind}_connected_ready);'
@@ -416,7 +464,9 @@ script:
     mode: restart
     then:
       - delay: 3s
-      - lambda: 'if (id(${blind}_client)->connected()) id(${blind}_client)->disconnect();'
+      # Not while the blind is moving: its arrival report needs the link.
+      - lambda: |-
+          if (!id(${blind}_pending_position) && id(${blind}_client)->connected()) id(${blind}_client)->disconnect();
 
   - id: ${blind}_refresh_position
     mode: restart

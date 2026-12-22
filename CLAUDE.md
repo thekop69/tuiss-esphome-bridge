@@ -31,7 +31,7 @@ Start with the bridge's logs (tag `tuiss`) and these entities:
 
 | Clue | Likely cause |
 |---|---|
-| Status `Failed`, log "no connection after 15 s" | The Tuiss app or another Bluetooth proxy is connected, the signal is weak, or the bridge started less than 3 minutes ago |
+| Status `Failed`, log "couldn't connect" | The Tuiss app or another Bluetooth proxy is connected, the signal is weak, or the bridge started less than 3 minutes ago |
 | Status `No response` | The blind took the command but its arrival report was lost. Refresh Position shows where it is |
 | Last Heard rising | Flat battery, out of range, or a wrong `mac` |
 | Model empty, Signal Strength fine | Set `scan_active: true` for `bridge.yaml` |
@@ -45,6 +45,8 @@ Start with the bridge's logs (tag `tuiss`) and these entities:
 - Keep these protections, which each fixed a real fault:
   - `on_disconnect` stops the connect and battery scripts. ESPHome never finishes a script whose Bluetooth write was cut off, and that blocked every later command.
   - `ble_connect_owner` lets one blind connect at a time. Two at once both failed.
+  - `connect` waits until the ESP32 gives up by itself. Giving up earlier left the attempt running in the background, so the retry was refused, and a link that opened late was closed again.
+  - `connect` sets the client's state to `DISCOVERED` instead of using `ble_client.connect`. That action skips the steps where ESPHome stops scanning and gives Bluetooth priority over Wi-Fi, and passes on the wrong address type (public; the blinds' are random).
   - `motion_timeout` clears a move that never reports arriving, and closes the link.
 - To test local changes, copy an example and replace the GitHub block with `!include` entries: `file:` plus the same `vars:`. Run `esphome config` on one and two blinds, then `esphome compile`. Passing `config` doesn't check the C++ in the lambdas.
 - Only call a blind model tested once someone has moved a real one with this template.

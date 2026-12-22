@@ -22,11 +22,11 @@ They're easier to check here than in ESPHome's logs. The bridge logs most sensor
 |---|---|
 | Idle | Nothing to do. The last move finished |
 | Sending | Connecting to the blind to send a command |
-| Retrying | The first connection failed, and it's trying once more |
+| Retrying | The connection failed, and it's trying again, up to twice |
 | Moving | The blind has the command and is on its way |
-| Stopped | Stop was pressed |
+| Stopped | Stop was pressed, and the bridge is finding out where the blind is |
 | Failed | It couldn't connect, so the blind never got the command |
-| No response | The blind got the command but didn't report arriving within 2 minutes |
+| No response | The blind got the command but didn't report arriving within 2 minutes, or couldn't be asked where it stopped |
 
 ## For the bridge
 

@@ -2,7 +2,7 @@
 
 An ESPHome template that turns an ESP32 into a bridge for **Tuiss SmartView** Bluetooth blinds. The ESP32 talks to the blinds itself, and Home Assistant sees ordinary covers. Everything stays on your own network.
 
-> **Status: early version.** Tested on 22 Dec 2026 on three ESP32 bridges: one with a TS5200, one with a TS5100, and one with two TS5100s.
+> **Status: early version.** Tested on 22 and 23 Dec 2026 on three ESP32 bridges: one with a TS5200, one with a TS5100, and one with two TS5100s.
 
 ## Is this the right one for you?
 
@@ -19,7 +19,7 @@ Don't use both on the same blind: a blind takes one Bluetooth connection at a ti
 
 | Model | Status |
 |---|---|
-| TS5200 | Tested on this template's first version, not yet since the Bluetooth connect changes of 22 Dec |
+| TS5200 | Tested |
 | TS5100 | Tested. It doesn't always report where it stopped, so the bridge asks it |
 | TS5300 | Not tested yet. Tuiss2HA lists it next to the TS5200 as working with the same commands |
 | Others | Not tested. Tuiss2HA lists TS3000, TS2600, TS2900, TS5001 and TS5101 as working |

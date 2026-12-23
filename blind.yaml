@@ -238,6 +238,7 @@ sensor:
           id(${blind}_battery_last_updated).publish_state(now.strftime("%Y-%m-%d %H:%M:%S"));
         id(${blind}_last_known_battery) = id(${blind}_battery_status).state;
         id(${blind}_last_known_battery_updated) = id(${blind}_battery_last_updated).state;
+        if (!id(${blind}_pending_position)) id(${blind}_ask_position).execute();   // still connected
       }
       if (!id(${blind}_pending_position)) id(${blind}_delayed_disconnect).execute();
       return NAN;
@@ -504,6 +505,22 @@ script:
                 characteristic_uuid: 00010405-0405-0607-0809-0A0B0C0D1910
                 value: [0xFF, 0x78, 0xEA, 0x41, 0xF0, 0x03, 0x01]
             - script.execute: ${blind}_delayed_disconnect
+
+  # The bridge can't see moves made with the remote or the Tuiss app. So whenever it's connected for
+  # the battery anyway, it also asks where the blind is. The answer restarts the 3 s disconnect timer.
+  - id: ${blind}_ask_position
+    mode: restart
+    then:
+      - delay: 300ms
+      - if:
+          condition:
+            lambda: 'return id(${blind}_connected_ready) && !id(${blind}_pending_position);'
+          then:
+            - ble_client.ble_write:
+                id: ${blind}_client
+                service_uuid: 00010203-0405-0607-0809-0A0B0C0D1910
+                characteristic_uuid: 00010405-0405-0607-0809-0A0B0C0D1910
+                value: [0xFF, 0x78, 0xEA, 0x41, 0xD1, 0x03, 0x01]
 
   # Up to 5 tries, a minute apart. Never gets in the way of a move.
   - id: ${blind}_battery_check

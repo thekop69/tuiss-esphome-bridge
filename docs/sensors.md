@@ -9,7 +9,7 @@ They're easier to check here than in ESPHome's logs. The bridge logs most sensor
 | Sensor | What it shows | Updated |
 |---|---|---|
 | **Status** | What the bridge is doing with the blind (see below) | On each change |
-| **Position** | Where the blind last said it was. 100 is open, 0 is closed | After a move or Refresh Position |
+| **Position** | Where the blind last said it was. 100 is open, 0 is closed | After a move, a battery check or Refresh Position |
 | **Battery Status** | Normal or Low. The blinds don't give a percentage | After each move, on `battery_interval`, and every 6 hours while Low |
 | **Battery Last Updated** | When the blind last answered a battery check | With Battery Status |
 | **Signal Strength** | How well the bridge hears the blind, in dBm. Closer to 0 is better: above -75 is good, below -90 expect failed moves | At most once a minute, and only for a change of 3 dB or more |
